@@ -1,12 +1,23 @@
 ---
 title: 'Advanced Research'
-description: 'Multi-agent orchestrator-worker research system with parallel execution and LLM-as-judge evaluation.'
+description: 'Multi-agent orchestrator-worker research system with parallel execution and verified citations.'
 icon: 'flask'
 ---
 
-An enhanced implementation of the orchestrator-worker pattern from Anthropic's paper, "How we built our multi-agent research system", built on top of the bleeding-edge multi-agent framework [swarms](https://github.com/kyegomez/swarms). Our implementation of this advanced research system leverages parallel execution, LLM-as-judge evaluation, and professional report generation with export capabilities.
+Advanced Research is an implementation of the orchestrator-worker pattern from Anthropic's ["How we built our multi-agent research system"](https://www.anthropic.com/research/multi-agent-research-system), built on the [Swarms API](https://docs.swarms.world) and [Exa](https://exa.ai) search. A lead researcher plans the query, parallel search subagents research each part with Exa, the lead writes the report and decides whether gaps need another round, and a citation agent checks every claim against the sources.
+
+Every agent is one call to the Swarms API and every search is one call to Exa, so there is no agent framework or model-provider SDK to install: two API keys and `httpx`.
 
 **Repository**: [AdvancedResearch](https://github.com/The-Swarm-Corporation/AdvancedResearch)
+
+## How it works
+
+1. **Plan.** The lead researcher judges the query's complexity and writes one subtask per subagent, each with an objective, search queries, an output format, and boundaries so subagents don't overlap. Effort scales with the query: 1 subagent for a simple fact, 2 to 4 for a comparison, and up to `max_subagents` for open-ended research.
+2. **Search.** Subagents run in parallel. Each one searches Exa, reads the page text and highlights, records cited findings, and asks for narrower follow-up searches until its objective is covered (`worker_search_rounds`, default 2).
+3. **Report.** The lead researcher writes the report from all findings and decides whether any gaps would change the answer. If they would, it plans another research round for just those gaps, up to `max_loops`.
+4. **Cite.** Every source gets one number shared by all agents. The citation agent checks each claim against the source text and fixes or removes unsupported citations. The references list is built from the sources the report actually cites.
+
+A typical one-round run with the defaults takes 20 to 60 seconds and costs a few cents in Swarms API usage, plus Exa's per-search price.
 
 ## Installation
 
@@ -16,32 +27,24 @@ pip3 install -U advanced-research
 # uv pip install -U advanced-research
 ```
 
-## Environment Variables
+## Environment variables
 
-```txt
-# Exa Search API Key (Required for web search functionality)
-EXA_API_KEY="your_exa_api_key_here"
+You need exactly two API keys:
 
-# Anthropic API Key (For Claude models)
-ANTHROPIC_API_KEY="your_anthropic_api_key_here"
-
-# OpenAI API Key (For GPT models)  
-OPENAI_API_KEY="your_openai_api_key_here"
-
-# Worker Agent Configuration
-WORKER_MODEL_NAME="gpt-5.4"
-WORKER_MAX_TOKENS=8000
-
-# Exa Search Configuration
-EXA_SEARCH_NUM_RESULTS=2
-EXA_SEARCH_MAX_CHARACTERS=100
+```bash
+SWARMS_API_KEY="your-swarms-api-key"
+EXA_API_KEY="your-exa-api-key"
 ```
 
-**Note**: At minimum, you need `EXA_API_KEY` for web search functionality. For LLM functionality, you need either `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`.
+<Note>
+  Models and token limits are set on `AdvancedResearch(...)`, not via environment variables. Any model from `GET https://api.swarms.world/v1/models/available` works for either role.
+</Note>
 
-## Quick Start
+<Warning>
+  A Swarms API request ends after 30 seconds, so a slow model with a high `max_tokens` can time out on the report step. The defaults stay well under that limit.
+</Warning>
 
-### Basic Usage
+## Quick start
 
 ```python
 from advanced_research import AdvancedResearch
@@ -50,7 +53,12 @@ from advanced_research import AdvancedResearch
 research_system = AdvancedResearch(
     name="AI Research Team",
     description="Specialized AI research system",
+    director_model_name="gpt-5.5",      # lead researcher, report, citations
+    worker_model_name="gpt-5.4-mini",   # search subagents
+    director_max_tokens=4000,
+    worker_max_tokens=3000,
     max_loops=1,
+    verbose=True,  # print every agent reply to the console
 )
 
 # Run research and get results
@@ -58,4 +66,136 @@ result = research_system.run(
     "What are the latest developments in quantum computing?"
 )
 print(result)
+print(research_system.get_usage())  # tokens + Swarms/Exa costs
 ```
+
+## Configuration
+
+| Parameter | Purpose |
+|-----------|---------|
+| `name` / `description` | Identify the research system |
+| `director_model_name` | Model for the lead researcher, report, and citation agent |
+| `worker_model_name` | Model for the parallel search subagents |
+| `director_max_tokens` / `worker_max_tokens` | Token limits per role; keep them modest to stay under the 30-second API limit |
+| `max_loops` | Maximum research rounds; the lead stops early if there are no gaps |
+| `max_subagents` | Cap on parallel search subagents for open-ended queries |
+| `worker_search_rounds` | Follow-up search rounds per subagent (default 2) |
+| `output_type` | `"final"` (report), `"all"` (full history), `"list"`, `"json"`, or `"markdown"` |
+| `export_on` | Export the full session and its sources to a timestamped JSON file |
+| `verbose` | Print every agent reply to the console |
+
+### Advanced configuration
+
+```python
+from advanced_research import AdvancedResearch
+
+research_system = AdvancedResearch(
+    name="Medical Research Team",
+    description="Specialized medical research system",
+    director_model_name="claude-sonnet-5",  # any Swarms API model
+    worker_model_name="gpt-5.4-mini",
+    director_max_tokens=4000,
+    max_loops=2,  # up to 2 research rounds; the lead stops early if there are no gaps
+    output_type="all",  # include full conversation history
+    export_on=True,
+)
+
+result = research_system.run(
+    "What are the most effective treatments for Type 2 diabetes?",
+    img=None  # optional image input
+)
+```
+
+## Export results
+
+Set `export_on=True` to save the full session, including its sources, to a timestamped JSON file after each run:
+
+```python
+from advanced_research import AdvancedResearch
+
+research_system = AdvancedResearch(
+    name="Quantum Computing Research",
+    description="Research team focused on quantum computing advances",
+    max_loops=1,
+    export_on=True,  # enable JSON export
+)
+
+research_system.run(
+    "What are the latest developments in quantum computing?"
+)
+# Results are saved to a timestamped JSON file
+```
+
+## Batch processing
+
+Use `batched_run` to process several queries with one system:
+
+```python
+from advanced_research import AdvancedResearch
+
+research_system = AdvancedResearch(
+    name="Batch Research System",
+    max_loops=1,
+    export_on=True,
+)
+
+tasks = [
+    "Latest advances in renewable energy storage",
+    "Current state of autonomous vehicle technology",
+    "Recent breakthroughs in cancer immunotherapy",
+]
+
+research_system.batched_run(tasks)
+```
+
+## Output formats
+
+```python
+from advanced_research import AdvancedResearch
+
+research_system = AdvancedResearch(
+    name="Research System",
+    output_type="json",  # "final" (report), "all", "list", "json", "markdown"
+    export_on=False,  # get results directly instead of exporting
+)
+
+result = research_system.run(
+    "What are the key challenges in AGI development?"
+)
+
+print(f"Available output formats: {research_system.get_output_methods()}")
+```
+
+## Track usage and cost
+
+`get_usage()` reports input/output tokens, Swarms cost, estimated Exa search cost, and a per-call breakdown. `total_cost` is their sum:
+
+```python
+research_system.run("What are the latest developments in quantum computing?")
+print(research_system.get_usage())
+print(research_system.total_cost)
+```
+
+## Examples in the repository
+
+The repository ships ready-to-run examples, including basic usage, export, a chat interface demo, custom models, output formats, batch processing, multi-loop research, session management, usage tracking, and a financial research use case. Start with:
+
+```bash
+python examples/basic/basic_usage.py
+python examples/basic/export_example.py
+python examples/configuration/advanced_config.py
+```
+
+## Troubleshooting
+
+<AccordionGroup>
+  <Accordion title="The report step times out">
+    A Swarms API request ends after 30 seconds. Lower `director_max_tokens`, or pick a faster `director_model_name`, and keep `max_loops` small while you test.
+  </Accordion>
+  <Accordion title="A model name is rejected">
+    Any model from `GET https://api.swarms.world/v1/models/available` works for either role. Check that endpoint for the exact model IDs your key can use.
+  </Accordion>
+  <Accordion title="Missing API key errors">
+    Both `SWARMS_API_KEY` and `EXA_API_KEY` are required. There are no provider keys to configure: every agent runs through the Swarms API.
+  </Accordion>
+</AccordionGroup>
