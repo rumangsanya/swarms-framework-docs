@@ -4,17 +4,17 @@ description: 'Give your agents real-time web search using the Exa API for up-to-
 icon: 'magnifying-glass'
 ---
 
-Exa is a powerful web search API that provides real-time access to current web information. It allows AI agents to search the internet and retrieve up-to-date information on any topic, making it an essential tool for agents that need current knowledge beyond their training data.
+Exa is a web search API built for AI agents. It accepts natural-language queries, searches across billions of web pages, and returns structured results with summaries, so your agent can ground its answers in current information instead of its training data.
 
-Key features of Exa:
+The prebuilt `exa_search` tool ships in the [swarms-tools](https://github.com/The-Swarm-Corporation/swarms-tools) library. Pass it to any agent's `tools` list and the agent decides when to search.
 
-| Feature                  | Description                                                        |
+| Feature | Description |
 |--------------------------|--------------------------------------------------------------------|
-| **Real-time search**     | Access the latest information from the web                         |
-| **Semantic search**      | Find relevant results using natural language queries                |
-| **Comprehensive coverage** | Search across billions of web pages                              |
-| **Structured results**   | Get clean, formatted search results for easy processing            |
-| **API integration**      | Simple REST API for seamless integration with AI applications       |
+| **Real-time search** | Access the latest information from the web |
+| **Semantic search** | Find relevant results using natural language queries |
+| **Comprehensive coverage** | Search across billions of web pages |
+| **Structured results** | Get clean, formatted search results for easy processing |
+| **API integration** | Simple REST API for seamless integration with AI applications |
 
 ## Install
 
@@ -22,18 +22,21 @@ Key features of Exa:
 pip3 install -U swarms swarms-tools
 ```
 
-## ENV
+## Set your API keys
 
-```txt
-# Get your API key from exa
-EXA_API_KEY=""
+Get an Exa API key from [exa.ai](https://exa.ai), then set it next to your model provider key:
 
-OPENAI_API_KEY=""
-
+```bash
+EXA_API_KEY="your-exa-api-key"
+OPENAI_API_KEY="your-openai-api-key"
 WORKSPACE_DIR=""
 ```
 
-## Code
+<Warning>
+  `exa_search` raises `ValueError: EXA_API_KEY environment variable is not set` if the key is missing, so set it before the agent runs, not after.
+</Warning>
+
+## Give an agent web search
 
 ```python
 from swarms import Agent
@@ -49,3 +52,132 @@ agent = Agent(
 out = agent.run("What are the latest experimental treatments for diabetes?")
 print(out)
 ```
+
+The agent reads the tool's docstring to decide when a search helps. For questions about recent events, current prices, or the latest documentation, it calls `exa_search` with a natural-language query and folds the returned summaries into its answer.
+
+## How `exa_search` works
+
+The tool signature is:
+
+```python
+def exa_search(
+    query: str,
+    characters: int = 200,
+    sources: int = 3,
+) -> str:
+    ...
+```
+
+| Parameter | Default | Purpose |
+|-----------|---------|---------|
+| `query` | required | Natural-language search query. Include the technology or topic name for documentation searches. |
+| `sources` | `3` | Number of results Exa returns (`numResults`). Raise it for broader coverage, lower it to save tokens. |
+| `characters` | `200` | Maximum characters of page context returned per result. Raise it when the agent needs detail, not just headlines. |
+
+Under the hood, the tool posts to the Exa search endpoint with `type: "auto"`, requests the page text plus a structured summary with a single required `answer` field, and returns a JSON-formatted string with the results and key insights. Because it returns a string, it drops into any Swarms tool slot without adapters.
+
+You can also call it directly, outside an agent, when you want raw search results in your own code:
+
+```python
+from swarms_tools import exa_search
+
+results = exa_search(
+    "Latest PyTorch documentation on quantization APIs",
+    characters=1000,
+    sources=5,
+)
+print(results)
+```
+
+## Tune the search from the system prompt
+
+The agent writes the query, so steer it in the `system_prompt`. Tell the agent when to search, what to include in the query, and how to cite what it finds:
+
+```python
+from swarms import Agent
+from swarms_tools import exa_search
+
+
+researcher = Agent(
+    agent_name="Researcher",
+    system_prompt=(
+        "You are a research agent. Use exa_search before answering any "
+        "question about current events, prices, or recent releases. "
+        "Include the exact product or library name in every query. "
+        "Cite the sources you used at the end of your answer."
+    ),
+    model_name="gpt-5.4",
+    tools=[exa_search],
+)
+
+print(researcher.run("What changed in the latest Python release?"))
+```
+
+## Use Exa in a multi-agent workflow
+
+Search pairs well with a writer or analyst agent that never touches the web. The researcher gathers current facts, and the next agent works only from the researcher's output:
+
+```python
+from swarms import Agent, SequentialWorkflow
+from swarms_tools import exa_search
+
+
+researcher = Agent(
+    agent_name="Researcher",
+    system_prompt=(
+        "Research the topic with exa_search and return a detailed, "
+        "source-backed summary. Do not write the final article."
+    ),
+    model_name="gpt-5.4",
+    tools=[exa_search],
+)
+
+writer = Agent(
+    agent_name="Writer",
+    system_prompt=(
+        "Turn the research summary into a clear article. "
+        "Keep the citations from the summary."
+    ),
+    model_name="gpt-5.4",
+)
+
+workflow = SequentialWorkflow(agents=[researcher, writer])
+print(workflow.run("The current state of solid-state batteries"))
+```
+
+The same tool also works as a shared worker tool in larger architectures. For example, [HeavySwarm](/architectures/heavy-swarm) accepts `worker_tools=[exa_search]` so every worker can search in parallel.
+
+## Write better queries
+
+- **Name the source type.** "PyTorch 2.2.0 quantization API documentation" beats "quantization" because Exa can target official docs.
+- **Ask one thing per search.** Split comparisons into separate queries so each result set stays focused.
+- **Add a time anchor for news.** "as of this week" or a year helps Exa rank recent pages first.
+- **Raise `sources` for contested topics.** Three results can share one viewpoint; five or more gives the agent material to cross-check.
+
+## Troubleshooting
+
+<AccordionGroup>
+  <Accordion title="ValueError: EXA_API_KEY environment variable is not set">
+    The tool reads the key from the environment at call time. Export `EXA_API_KEY` in the same shell or `.env` file your script loads, then rerun.
+  </Accordion>
+  <Accordion title="The agent answers without searching">
+    The agent decides from the tool docstring and your prompt. Make the instruction explicit in the `system_prompt`, as in the researcher example above, and ask questions that clearly need current information.
+  </Accordion>
+  <Accordion title="Results are too thin">
+    Raise `sources` for more results and `characters` for more page context per result when you call `exa_search` directly. In an agent, ask for a deeper search in the task so the agent passes larger values.
+  </Accordion>
+  <Accordion title="Search costs add up">
+    Every call is a paid Exa request. Keep `sources` low for routine questions, and reserve wide searches for research tasks where coverage matters.
+  </Accordion>
+</AccordionGroup>
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Agent with Tools" icon="wrench" href="/examples/agent-with-tools">
+    Build your own tools and combine them with prebuilt ones
+  </Card>
+  <Card title="Advanced Research" icon="flask" href="/examples/agents/advanced-research">
+    A full orchestrator-worker research system built on Exa search
+  </Card>
+</CardGroup>
